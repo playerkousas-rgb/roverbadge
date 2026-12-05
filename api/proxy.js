@@ -400,9 +400,10 @@ export default async function handler(req, res) {
     return sendJson(res, 404, { success: false, error: '找不到此旅團，或旅團後端設定無效，請聯絡管理員' });
   }
 
-  // 不接受用戶自行夾帶驗證票據或覆寫頂層 action。
+  // 不接受用戶自行夾帶驗證票據、apikey 或覆寫頂層 action。
   delete data.super_ticket;
   delete data.action;
+  delete data.apikey;
   // 「忘記密碼」兩個 action 係登入前公開入口，授權完全靠寄到登記電郵嘅一次性重設碼：
   // 唔可以畀請求自帶有效管理員 token／指定 YMIS／角色去影響流程，後端亦完全唔讀呢啲欄位。
   // 呢度主動剷走身份欄位（defense in depth），只保留 login_id／email／code／new_password。
@@ -433,17 +434,22 @@ export default async function handler(req, res) {
     if ('confirmer' in data) data.confirmer = 'system';
     if ('recorder_name' in data) data.recorder_name = 'system';
   }
+  let usingSigAuth = false;
   if (TOKEN_ACTIONS.has(action)) {
-    // 若帶有 sig 且屬於 SIG_ACTIONS 則可經上游 sig 直通（真偽由 GAS 驗證）
-    const hasSig = typeof data.sig === 'string' && data.sig.length >= 8;
+    const rawToken = typeof data.token === 'string' ? data.token : '';
+    const hasValidToken = rawToken.length >= 12 && rawToken.length <= 4096 && !/\s/.test(rawToken);
+    // 若帶有完整 sig 欄位且屬於 SIG_ACTIONS 則可經上游 sig 直通（真偽由 GAS 驗證）；
+    // 走 sig 直通（無有效 token）時不得注入 apikey，防止假 sig 命中 GAS 舊版 apikey fallback。
+    const hasSig = typeof data.sig === 'string' && /^[0-9a-f]{64}$/i.test(data.sig) &&
+      typeof data.sig_ts === 'string' && /^\d{10,16}$/.test(data.sig_ts) &&
+      typeof data.sig_nonce === 'string' && /^[0-9A-Za-z_-]{8,64}$/.test(data.sig_nonce);
     const canUseSig = hasSig && SIG_ACTIONS.has(action);
-    if (!canUseSig) {
-      if (typeof data.token !== 'string' || data.token.length < 4 || data.token.length > 4096) {
-        return sendJson(res, 401, { success: false, error: '未登入或登入已過期，請重新登入' });
-      }
+    if (!hasValidToken && !canUseSig) {
+      return sendJson(res, 401, { success: false, error: '未登入或登入已過期，請重新登入' });
     }
+    usingSigAuth = !hasValidToken && canUseSig;
   }
-  const effectiveApikey = troop.apikey;
+  const effectiveApikey = usingSigAuth ? '' : troop.apikey;
 
   try {
     let up = null;

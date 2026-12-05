@@ -97,7 +97,9 @@ test('initializeSheets() 成功完成後才寫入 INITIALIZED_GS_VERSION；load 
   assert.equal(env.scriptProps.get('INITIALIZED_GS_VERSION'), GsRelease.GS_LATEST.version);
   const st = GsRelease.statusOf(env.get({ action: 'ecStatus' }));
   assert.equal(st.code, 'ok');
-  const load = env.get({ action: 'load' });
+  const login = env.call({ action: 'login', login_id: '1111111111', password: 'changeme' });
+  assert.equal(login.success, true);
+  const load = env.get({ action: 'load', token: login.token });
   assert.equal(load.success, true);
   assert.equal(load.gsVersion, GsRelease.GS_LATEST.version);
   assert.equal(load.initializedGsVersion, GsRelease.GS_LATEST.version);

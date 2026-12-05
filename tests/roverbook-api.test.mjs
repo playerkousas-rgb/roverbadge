@@ -259,8 +259,8 @@ test('ROVERBOOK 契約：load 回應的 members[] 必須帶本人進度（否則
   env.call({ action: 'saveOtherBadge', token: L.token, records: [{ ymis: '81420', badgeId: 'OT-WOSM-SW', date: '2026-01-05' }] });
   env.call({ action: 'requestComplete', token: m.token, itemId: 'L1-UND-01', date: '2026-03-02' });
 
-  // BOOK 走的是 doGet ?action=load（經 proxy）
-  const up = env.get({ action: 'load' });
+  // BOOK 走的是 doGet ?action=load（經 proxy，帶本人 token）
+  const up = env.get({ action: 'load', token: m.token });
   assert.equal(up.success, true);
 
   // ★ 逐行用 ROVERBOOK 的過濾邏輯去消費
@@ -295,7 +295,7 @@ test('ROVERBOOK 契約：submitPending 逐項 requestComplete（itemId+date）�
   assert.equal(r1.scoutId, '1234567890');
 
   // 未 CONFIRM：未有正式進度
-  let load = env.get({ action: 'load' });
+  let load = env.get({ action: 'load', token: m.token });
   let seen = roverbookFilterPersonalConfirmedLoad(load, '1234567890');
   assert.deepEqual(seen.progress, {}, 'podcast：未 CONFIRM 唔可以當完成');
   assert.deepEqual(seen.pendingRequests.map(p => p.itemId), ['L1-ACT-01']);
@@ -307,7 +307,7 @@ test('ROVERBOOK 契約：submitPending 逐項 requestComplete（itemId+date）�
   assert.equal(rev.success, true, JSON.stringify(rev));
 
   // CONFIRM 之後 BOOK 才見到
-  load = env.get({ action: 'load' });
+  load = env.get({ action: 'load', token: m.token });
   seen = roverbookFilterPersonalConfirmedLoad(load, '1234567890');
   assert.deepEqual(seen.progress, { 'L1-ACT-01': '2026-03-01' });
   assert.deepEqual(seen.pendingRequests, [], '已批就唔應該再顯示待批（BOOK 才不會重複送交）');
