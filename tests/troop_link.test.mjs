@@ -238,7 +238,7 @@ test('直接入口掣：未設定時現有旅團行為完全不變', () => {
   const login = g.doPost({ parameter: {}, postData: { contents: JSON.stringify({ action: 'login', login_id: '1111111111', password: 'changeme' }) } });
   assert.equal(login.success, true, '直接入口開放時登入照舊');
   assert.ok(String(login.token).length > 10);
-  const load = g.doGet({ parameter: { action: 'load' } });
+  const load = g.doGet({ parameter: { action: 'load', token: login.token } });
   assert.equal(load.success, true);
   assert.equal(g.doPost({ parameter: {}, postData: { contents: JSON.stringify({ action: 'getAllUsers', token: login.token }) } }).success, true);
   // 舊 apikey 直寫路徑（gate 開放時）照舊

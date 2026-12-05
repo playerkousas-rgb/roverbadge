@@ -151,7 +151,7 @@ function sanitizeLoad(json) {
     requested_date: String((r && r.requested_date) || '').slice(0, 20),
     status: String((r && r.status) || 'pending').slice(0, 16)
   })).filter((r) => r.scoutId && ITEM_ID_RE.test(r.item_id));
-  return {
+  const out = {
     success: json.success === true,
     scoutIdMode: 'roverbook',
     members: Object.keys(progress),          // 只有 SCOUT ID（BOOK 端自行過濾自己嗰個）
@@ -163,6 +163,8 @@ function sanitizeLoad(json) {
     gsVersion: String(json.gsVersion || '').slice(0, 20),
     privacy: { personalData: 'none', note: '姓名／電郵／電話／地址／相片／簽名墨跡永不出現在本回應' }
   };
+  if (json.success !== true && json.error) out.error = String(json.error).slice(0, 120);
+  return out;
 }
 
 // requestComplete：只確認「已建立 pending」，回最少資訊
@@ -276,7 +278,9 @@ export default async function handler(req, res) {
   try { dataBytes = Buffer.byteLength(JSON.stringify(data), 'utf8'); } catch (e) { dataBytes = MAX_DATA_BYTES + 1; }
   if (dataBytes > MAX_DATA_BYTES) return sendJson(res, 413, { success: false, error: '提交內容過大' });
 
-  // ④ 逐 action 前處理
+  // ④ 逐 action 前處理（不接受客戶端自帶 apikey／super_ticket／sig／action）
+  ['apikey', 'super_ticket', 'action', 'sig', 'sig_ts', 'sig_nonce'].forEach((k) => delete data[k]);
+  const validTokenShape = (t) => typeof t === 'string' && t.length >= 12 && t.length <= 4096 && !/\s/.test(t);
   if (action === 'login') {
     // 只准 YMIS／SCOUT ID＋密碼；任何其他欄位一律丟棄
     const loginId = scoutNorm(data.login_id || data.ymis || data.scoutId);
@@ -285,13 +289,20 @@ export default async function handler(req, res) {
     data.login_id = loginId;
     ['ymis', 'scoutId', 'token', 'apikey', 'name', 'email', 'role'].forEach((k) => delete data[k]);
   } else if (action === 'logout') {
-    if (typeof data.token !== 'string' || !data.token) return sendJson(res, 401, { success: false, error: '缺少登入憑證' });
+    if (!validTokenShape(data.token)) return sendJson(res, 401, { success: false, error: '缺少或無效的登入憑證' });
+    const tok = data.token;
+    Object.keys(data).forEach((k) => delete data[k]);
+    data.token = tok;
   } else if (action === 'load') {
-    if (typeof data.token !== 'string' || !data.token) return sendJson(res, 401, { success: false, error: '未登入或登入已過期' });
+    if (!validTokenShape(data.token)) return sendJson(res, 401, { success: false, error: '未登入或登入已過期' });
+    const tok = data.token;
+    Object.keys(data).forEach((k) => delete data[k]);
+    data.token = tok;
   } else if (action === 'requestComplete') {
     if (typeof data.token !== 'string' || !data.token) return sendJson(res, 401, { success: false, error: '未登入或登入已過期' });
     const itemId = String(data.item_id || data.itemId || '').trim();
     if (!ITEM_ID_RE.test(itemId)) return sendJson(res, 400, { success: false, error: '項目代號格式不正確' });
+    if (!validTokenShape(data.token)) return sendJson(res, 401, { success: false, error: '未登入或登入已過期' });
     // BOOK 唔可以自稱已完成、唔可以指定狀態：只保留最小欄位
     const clean = {
       action: 'requestComplete',
@@ -310,12 +321,18 @@ export default async function handler(req, res) {
   const troop = getTrustedTroop(troopId);
   if (!troop) return sendJson(res, 404, { success: false, error: '找不到此旅團，或旅團後端設定無效' });
 
-  // ⑤ 轉發（apikey 只由伺服器端加入）
+  // ⑤ 轉發（apikey 只由伺服器端加入；load 走 GAS doGet 並必帶 token）
   try {
     let up;
-    const payload = { ...data, action };
-    if (troop.apikey) payload.apikey = troop.apikey;
-    up = await callUpstream(troop, { method: 'POST', payload });
+    if (action === 'load') {
+      const params = { action: 'load', token: data.token };
+      if (troop.apikey) params.apikey = troop.apikey;
+      up = await callUpstream(troop, { method: 'GET', params });
+    } else {
+      const payload = { ...data, action };
+      if (troop.apikey) payload.apikey = troop.apikey;
+      up = await callUpstream(troop, { method: 'POST', payload });
+    }
     if (!up || !up.json) {
       safeLog({ result: 'upstream_bad_response', action, troopId, status: (up && up.status) || 0, ms: Date.now() - t0 });
       return sendJson(res, 502, { success: false, error: '旅團後端暫時無法使用，請稍後重試' });

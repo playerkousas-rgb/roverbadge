@@ -289,7 +289,7 @@ console.log('\n【4】用戶名單／成員名單／API 回應都不出現保留
   const listSelf = env.call({ action: 'getAllUsers', token: login.token });
   check('doPost getAllUsers（本人查看）一樣過濾',
     listSelf.success === true && !listSelf.users.some(u => u.role === 'super_admin' || String(u.ymis).toLowerCase() === SU_USER));
-  const loadResp = env.get({ action: 'load' });
+  const loadResp = env.get({ action: 'load', token: login.token });
   check('load 回傳的 members 冇保留帳號', loadResp.success === true && !loadResp.members.some(m => String(m.ymis).toLowerCase() === SU_USER));
 
   // 登入回應本身要回傳身分（前端需要 currentUser.ymis），只回給剛通過驗票的本人；

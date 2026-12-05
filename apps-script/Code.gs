@@ -561,7 +561,7 @@ function handleSignedRequest(action, body) {
     setLocalLoginAllowed(allow, 'upstream:' + actor);
     return jsonResponse({ success: true, allow_local_login: allow, message: allow ? '直接入口已開啟' : '直接入口已閂，只收上游 sig' });
   }
-  if (action === 'load') return handleLoad();
+  if (action === 'load') return handleLoadForViewer_(manager);
   if (action === 'getLoginMode') return jsonResponse({ success: true, login_mode: 'standalone', local_login: localLoginAllowed(), upstream_only: !localLoginAllowed() });
   if (action === 'getMembers') return jsonResponse({ success: true, members: getMembers() });
   if (action === 'getConfig') return handleGetConfig();
@@ -569,7 +569,7 @@ function handleSignedRequest(action, body) {
   if (action === 'getOtherBadges') return handleGetOtherBadges(String(body.target_ymis || ''));
   if (action === 'getPendingRequests') return handleGetPendingRequests();
   if (action === 'getApplications') return handleGetApplications();
-  if (action === 'getLogRecords') return handleGetLogRecords();
+  if (action === 'getLogRecords') return handleGetLogRecords(manager);
   if (action === 'getPendingLogRequests') return handleGetPendingLogRequests(manager);
   if (action === 'exportUsers') return handleExportUsers();
   // ROVERBOOK 對接：上游簽名請求亦可（上游＝支部／進度節點一次過統管）
@@ -1432,10 +1432,11 @@ function doGet(e){
   // 保留帳號 token 與旅系統閘門無關（同 doPost 中央管理帳號登入路由）
   if(!localLoginAllowed() && !isSuperAdminToken(params.token)) return jsonResponse(linkClosedResponse(action));
   if(action==='load'){
-    // 向後兼容：allow load without apikey (troops.json may not have apikey)，但帶咗 apikey 就必須驗證
+    // 必須帶有效 token（如有帶 apikey 亦須驗證）；不可再無條件回全團
     const reqKey=params.apikey;
     if(reqKey && reqKey!==getApiKey()) return jsonResponse({success:false,error:'Invalid API Key'});
-    return handleLoad();
+    if(!params.token) return jsonResponse({success:false,error:'未登入或登入已過期，請重新登入'});
+    return handleLoad(params.token);
   }
   return jsonResponse({success:false,error:'Unknown action'});
 }
@@ -1563,7 +1564,7 @@ function doPost(e){
       // 任何已登入用戶都可讀取公開設定
       return handleGetConfig();
     }
-    if(action==='getLogRecords') return handleGetLogRecords();
+    if(action==='getLogRecords') return handleGetLogRecords(user);
     if(action==='saveLogRecord'){
       if(!canTickUser_(user)) return jsonResponse({success:false,error:'權限不足，需已獲勾選權限的領袖'});
       return handleSaveLogRecord(body.records||(body.record?[body.record]:[]), ymis, body.recorder_name||'');
@@ -1930,7 +1931,20 @@ function getMembers(){
   const uSheet=getSheet().getSheetByName('Users'); if(uSheet){ const data=uSheet.getDataRange().getValues(); for(let i=1;i<data.length;i++){ if(data[i][11].toString()==='active' && data[i][0]){ const y=data[i][0].toString(); const role=data[i][3]?data[i][3].toString():'member'; if(role==='super_admin' || isSuperAdminId(y)) continue; if(!members.some(m=>m.ymis===y)){ members.push({ymis:y,name:data[i][1].toString(),squad:data[i][5]?data[i][5].toString():''}); } } } }
   return members;
 }
-function handleLoad(){
+function handleLoad(token){
+  const ymis=validateToken(token);
+  if(!ymis) return jsonResponse({success:false,error:'未登入或登入已過期，請重新登入'});
+  const user=getUser(ymis);
+  if(!user) return jsonResponse({success:false,error:'找不到用戶'});
+  return handleLoadForViewer_(user);
+}
+function handleLoadForViewer_(viewer){
+  const isLeader=!!(viewer && getRoleLevel(viewer.role)>0);
+  const viewerYmis=viewer?String(viewer.ymis||'').trim():'';
+  const viewerAliases=(!isLeader && viewerYmis)?scoutAliases_(viewerYmis):null;
+  if(!isLeader && (!viewerAliases || !viewerAliases.length)){
+    return jsonResponse({success:false,error:'未登入或登入已過期，請重新登入'});
+  }
   const ss=getSheet();
   // ---- 進度：key 一律用正規化 SCOUT ID（81420 ⇄ 0000081420），避免同一人兩份 ----
   const pSheet=ss.getSheetByName('進度追蹤'); const progress={};
@@ -1938,6 +1952,7 @@ function handleLoad(){
     const data=pSheet.getDataRange().getValues();
     for(let i=1;i<data.length;i++){
       const sid=scoutNorm_(data[i][0]); if(!sid) continue;
+      if(!isLeader && !scoutMatches_(sid, viewerAliases)) continue;
       const itemId=String(data[i][1]||'').trim(); if(!itemId) continue;
       if(!progress[sid]) progress[sid]={};
       progress[sid][itemId]={date:data[i][2]?formatDate(data[i][2]):'',confirmer:data[i][4]?data[i][4].toString():''};
@@ -1951,17 +1966,20 @@ function handleLoad(){
     const data=oSheet.getDataRange().getValues();
     for(let i=1;i<data.length;i++){
       const y=scoutNorm_(data[i][0]); if(!y) continue;
+      if(!isLeader && !scoutMatches_(y, viewerAliases)) continue;
       if(!other[y]) other[y]={};
       other[y][data[i][1].toString()]={date:data[i][3]?formatDate(data[i][3]):''};
     }
   }
   // ---- 待批申請（待批完成＋紀錄冊待批）----
   const prSheet=ss.getSheetByName('待批完成'); const pending=[];
-  if(prSheet){ const data=prSheet.getDataRange().getValues(); for(let i=1;i<data.length;i++){ if(String(data[i][7]||'').trim()==='pending'){ pending.push({request_id:data[i][0].toString(),ymis:scoutNorm_(data[i][1]),name:data[i][2].toString(),item_id:data[i][3].toString(),item_name:data[i][4].toString(),requested_date:data[i][5]?formatDate(data[i][5]):'',evidence:data[i][6]?data[i][6].toString():'',status:'pending',created_at:data[i][8]?formatDate(data[i][8]):''}); } } }
+  if(prSheet){ const data=prSheet.getDataRange().getValues(); for(let i=1;i<data.length;i++){ if(String(data[i][7]||'').trim()==='pending'){ const sid=scoutNorm_(data[i][1]); if(!isLeader && !scoutMatches_(sid, viewerAliases)) continue; pending.push({request_id:data[i][0].toString(),ymis:sid,name:data[i][2].toString(),item_id:data[i][3].toString(),item_name:data[i][4].toString(),requested_date:data[i][5]?formatDate(data[i][5]):'',evidence:data[i][6]?data[i][6].toString():'',status:'pending',created_at:data[i][8]?formatDate(data[i][8]):''}); } } }
   if(typeof bookPendingRows_==='function'){
     bookPendingRows_().forEach(function(r){
       if(r.status!==BOOK_PENDING_STATUS.PENDING) return;
-      pending.push({request_id:r.pendingId,ymis:scoutNorm_(r.scoutId),item_id:r.itemId,item_name:r.itemId,requested_date:r.date,evidence:'',status:'pending',created_at:r.submittedAt,source:'ROVERBOOK'});
+      const sid=scoutNorm_(r.scoutId);
+      if(!isLeader && !scoutMatches_(sid, viewerAliases)) return;
+      pending.push({request_id:r.pendingId,ymis:sid,item_id:r.itemId,item_name:r.itemId,requested_date:r.date,evidence:'',status:'pending',created_at:r.submittedAt,source:'ROVERBOOK'});
     });
   }
   // ---- 成員名單 ----
@@ -1977,11 +1995,14 @@ function handleLoad(){
     for(let i=1;i<d.length;i++){
       const sid=scoutNorm_(d[i][0]); const bid=String(d[i][1]||'');
       if(!sid || !/^L\d$/.test(bid)) continue;
+      if(!isLeader && !scoutMatches_(sid, viewerAliases)) continue;
       if(!awardByScout[sid]) awardByScout[sid]={};
       awardByScout[sid][bid]=formatDate(d[i][2]);
     }
   })();
-  const members=(typeof getMembers==='function'?getMembers():[]).map(function(m){
+  const rawMembers=typeof getMembers==='function'?getMembers():[];
+  const filteredMembers=isLeader?rawMembers:rawMembers.filter(function(m){ return scoutMatches_(m.ymis, viewerAliases); });
+  const members=filteredMembers.map(function(m){
     const sid=scoutNorm_(m.ymis);
     const mine=Object.assign({}, progress[sid]||{});
     const flatMine={}; Object.keys(mine).forEach(function(k){ flatMine[k]=mine[k].date; });
@@ -1995,9 +2016,17 @@ function handleLoad(){
         .map(function(p){ return {itemId:p.item_id, date:p.requested_date, status:'pending'}; })
     };
   });
+  const allSchemes=schemeMap_();
+  let schemes=allSchemes;
+  if(!isLeader){
+    schemes={};
+    Object.keys(allSchemes).forEach(function(k){
+      if(scoutMatches_(k, viewerAliases)) schemes[k]=allSchemes[k];
+    });
+  }
   const lSheet=ss.getSheetByName(LOG_SHEET_NAME);
   const gsInfo=gsVersionInfo_();
-  return jsonResponse({success:true,members:members,progress:progress,flatProgress:flat,pendingRequests:pending,otherBadges:other,logs:getLogRecordsList(),logsSupported:!!lSheet,schemes:schemeMap_(),schemeDefault:SCHEME_DEFAULT_,gsVersion:gsInfo.gsVersion,gsReleaseDate:gsInfo.gsReleaseDate,initRequired:gsInfo.initRequired,initializedGsVersion:gsInfo.initializedGsVersion});
+  return jsonResponse({success:true,members:members,progress:progress,flatProgress:flat,pendingRequests:pending,otherBadges:other,logs:getLogRecordsList(viewer),logsSupported:!!lSheet,schemes:schemes,schemeDefault:SCHEME_DEFAULT_,gsVersion:gsInfo.gsVersion,gsReleaseDate:gsInfo.gsReleaseDate,initRequired:gsInfo.initRequired,initializedGsVersion:gsInfo.initializedGsVersion});
 }
 // 進度寫入（整批檢查後才寫）。actor：token 使用者（檢查角色＋allowed_badges）；null ＝ API Key 系統
 function handleSave(changes, confirmer, actor){
@@ -2744,29 +2773,44 @@ function handleDeleteUser(body,manager,managerYmis){
   }catch(e){ return jsonResponse({success:false,error:e.toString()}); }
 }
 
-function getLogRecordsList(){
+function getLogRecordsList(viewer){
   const sheet=getSheet().getSheetByName(LOG_SHEET_NAME); const logs=[];
-  if(sheet){
-    const data=sheet.getDataRange().getValues();
-    for(let i=1;i<data.length;i++){
-      if(!data[i][0]) continue;
-      logs.push({
-        record_id:String(data[i][0]), type:String(data[i][1]||'activity'),
-        ymis:String(data[i][2]||''), name:String(data[i][3]||''),
-        date:data[i][4]?formatDate(data[i][4]):'', title:String(data[i][5]||''),
-        role:String(data[i][6]||''), hours:String(data[i][7]||''),
-        cert_no:String(data[i][8]||''), detail:String(data[i][9]||''),
-        recorder:String(data[i][10]||''),
-        recorded_at:data[i][11]?String(data[i][11]):''
-      });
+  if(!sheet) return logs;
+  let isLeader=false, aliases=null;
+  if(viewer && typeof viewer==='object'){
+    isLeader=getRoleLevel(viewer.role)>0;
+    if(!isLeader){
+      const vy=String(viewer.ymis||'').trim();
+      if(!vy) return logs;
+      aliases=scoutAliases_(vy);
     }
+  }else if(typeof viewer==='string' && viewer.trim()){
+    aliases=scoutAliases_(viewer.trim());
+  }else{
+    return logs; // 必須帶 viewer，不可無條件回全表
+  }
+  const data=sheet.getDataRange().getValues();
+  for(let i=1;i<data.length;i++){
+    if(!data[i][0]) continue;
+    const rowYmis=String(data[i][2]||'').trim();
+    if(!isLeader && (!rowYmis || !scoutMatches_(rowYmis, aliases))) continue;
+    logs.push({
+      record_id:String(data[i][0]), type:String(data[i][1]||'activity'),
+      ymis:String(data[i][2]||''), name:String(data[i][3]||''),
+      date:data[i][4]?formatDate(data[i][4]):'', title:String(data[i][5]||''),
+      role:String(data[i][6]||''), hours:String(data[i][7]||''),
+      cert_no:String(data[i][8]||''), detail:String(data[i][9]||''),
+      recorder:String(data[i][10]||''),
+      recorded_at:data[i][11]?String(data[i][11]):''
+    });
   }
   return logs;
 }
-function handleGetLogRecords(){
+function handleGetLogRecords(viewer){
   // 未升級/未初始化時明確報錯，讓前端顯示升級提示
   if(!getSheet().getSheetByName(LOG_SHEET_NAME)) return jsonResponse({success:false,error:'「'+LOG_SHEET_NAME+'」工作表不存在：請在 Apps Script 執行 initializeSheets() 補建'});
-  return jsonResponse({success:true,logs:getLogRecordsList()});
+  if(!viewer) return jsonResponse({success:false,error:'未登入或登入已過期，請重新登入'});
+  return jsonResponse({success:true,logs:getLogRecordsList(viewer)});
 }
 function sanitizeLogRecord(r){
   r=r||{};
